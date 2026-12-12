@@ -59,10 +59,12 @@ export function programme(id, choices) {
   return {...audio, fingerprint, signal: observe(tracks, frames)};
 }
 
-export function details(id, draft, latest) {
+export function details(id, draft, latest, device, view = {}) {
   const scene = selectScene(id);
   check(scene, 'missing_scene', '找不到此展项', 404);
   const plan = draft?.plan ?? programme(id);
   return {id, label: scene.label, subtitle: scene.subtitle, sources: catalog(scene),
-    revision: draft?.revision ?? 0, plan, rehearsal: draft?.rehearsal ?? null, latest};
+    revision: draft?.revision ?? 0, plan, rehearsal: draft?.rehearsal ?? null, latest,
+    device: device ?? null, held: Boolean(view.held), confirmed: view.confirmed ?? [],
+    resume: view.resume ?? null, targets: view.targets ?? []};
 }

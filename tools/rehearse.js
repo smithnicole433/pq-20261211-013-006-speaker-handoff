@@ -57,6 +57,7 @@ export async function rehearsal(page, origin, monitor) {
   monitor.boundary('setup');
   await exact(page, 'scene', 'arch').click();
   await exact(page, 'desk', 'arch').waitFor();
+  await operation(page, exact(page, 'take'), 'take');
   await controls(page, 'signal', {level: 100, pan: -100});
   await controls(page, 'texture', {level: 100, pan: -100, delay: 0});
   const strong = await operation(page, exact(page, 'save'), 'save');

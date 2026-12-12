@@ -173,3 +173,43 @@ test('trace reports segment boundaries and stable layout independently', () => {
   assert.ok(Math.abs(stability(samples) - .047) < .000001);
   assert.ok(Math.abs(stability([{at: 0, value: .03}, {at: 1000, value: .04}]) - .04) < .000001);
 });
+
+test('device handover travels over the same HTTP scope, with a live state and refusal bodies', async t => {
+  const {get, send} = await receiving(t, 'unused');
+  const owner = 'operator-http-0001';
+  const idle = await get('/api/device').then(reply => reply.json());
+  assert.deepEqual(idle, {epoch: 0, holder: null, scene: null, since: null});
+  const took = await send('arch', 'take', {revision: 0, holder: 'arch', owner, epoch: 0});
+  assert.equal(took.status, 201);
+  assert.equal(took.result.device.holder, owner);
+  const detail = await get('/api/desk/arch').then(reply => reply.json());
+  assert.equal(detail.device.scene, 'arch');
+  assert.equal(detail.held, true);
+  assert.deepEqual(detail.targets.map(item => item.id), ['turn']);
+  const busy = await send('turn', 'take', {revision: 0, holder: 'turn', owner: 'operator-http-0002', epoch: 1});
+  assert.equal(busy.status, 409);
+  assert.equal(busy.result.code, 'device_busy');
+  assert.equal(busy.result.device.holder, owner);
+  const plan = await get('/api/desk/arch').then(reply => reply.json()).then(row => row.plan);
+  const proof = {fingerprint: plan.fingerprint, full: true, digests: plan.tracks.map(track => track.digest),
+    frames: plan.frames, peaks: plan.signal.peaks, owner, revision: 0};
+  assert.equal((await send('arch', 'hear', proof, 'device-http-hear')).status, 201);
+  const passed = await send('arch', 'handover', {revision: 0, owner, to: 'turn', epoch: 1,
+    position: {mode: 'paused', frame: 2100}});
+  assert.equal(passed.status, 201);
+  assert.equal(passed.result.handover.last.peaks[0], plan.signal.peaks[0]);
+  const listed = await get('/api/desk/arch').then(reply => reply.json());
+  assert.equal(listed.held, false);
+  assert.equal(listed.resume.frame, 2100);
+  assert.equal(listed.resume.last.peaks[1], plan.signal.peaks[1]);
+  const late = await send('arch', 'hear', {...proof, owner}, 'device-http-late-hear');
+  assert.equal(late.status, 409);
+  assert.equal(late.result.code, 'device_lost');
+  // The original may undo its own pending handover without having seen the newer epoch.
+  const recalled = await send('arch', 'recover', {revision: 0, owner, epoch: 1, frame: 2100}, 'device-http-recover');
+  assert.equal(recalled.status, 201);
+  assert.equal(recalled.result.device.holder, owner);
+  assert.equal(recalled.result.device.scene, 'arch');
+  assert.equal(recalled.result.resumed.frame, 2100);
+  assert.equal(recalled.result.resumed.last.peaks[0], plan.signal.peaks[0]);
+});

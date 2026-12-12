@@ -7,18 +7,28 @@ import {programmeDesk} from '../programme/desk.js';
 import {webDesk} from '../service/http.js';
 import {trace, phases, stability, standard, waterfall} from './trace.js';
 import {rehearsal} from './rehearse.js';
+import {handoverScene} from './handover.js';
 
 const manifest = JSON.parse(await readFile('dist/manifest.json', 'utf8'));
 const browser = await chromium.launch({args: ['--no-sandbox', '--disable-dev-shm-usage']});
 
-async function verify(preset) {
+async function shelf(preset, work) {
   const desk = programmeDesk(':memory:');
   const running = webDesk(desk, resolve('dist', preset));
   running.listen(0, '127.0.0.1');
   await once(running, 'listening');
   const context = await browser.newContext({viewport: standard.viewport, isMobile: true, hasTouch: true, acceptDownloads: true});
   try {
-    const origin = 'http://127.0.0.1:' + running.address().port;
+    return await work({origin: 'http://127.0.0.1:' + running.address().port, context});
+  } finally {
+    await context.close();
+    await new Promise((resolve, reject) => running.close(error => error ? reject(error) : resolve()));
+    desk.close();
+  }
+}
+
+async function verifyRehearsal(preset) {
+  return shelf(preset, async ({origin, context}) => {
     const page = await context.newPage();
     const failures = [];
     page.on('pageerror', error => failures.push(error.message));
@@ -48,26 +58,55 @@ async function verify(preset) {
     }
     return {groups, layout: stability(current.layout), initial: result.initial, final: result.final,
       original: result.original, timeline: waterfall(result.rows)};
-  } finally {
-    await context.close();
-    await new Promise((resolve, reject) => running.close(error => error ? reject(error) : resolve()));
-    desk.close();
-  }
+  });
+}
+
+async function verifyHandover(preset) {
+  return shelf(preset, async ({origin, context}) => {
+    const arch = await context.newPage();
+    const monitor = await trace(context, arch, origin);
+    const result = await handoverScene(context, origin, monitor, preset, arch);
+    const groups = phases(result.rows);
+    assert.equal(groups['turn-audio'].audio.count, 2, 'receiver fetches exactly two tracks');
+    assert.equal(groups['turn-audio'].audio.failed, 0);
+    assert.equal(result.bytes <= 185000, true, 'receiver used ' + result.bytes + ' bytes');
+    assert.equal(groups.handover?.audio?.count ?? 0, 0, 'handover itself fetches no new WAV');
+    assert.equal(groups.return.audio.count, 2, 'restored page may replay the current scene');
+    if (preset === 'split') {
+      for (const module of ['desk', 'transport', 'audio']) {
+        const chunk = manifest.split.find(entry => entry.sources.includes('console/' + module + '.js'));
+        assert.ok(chunk?.url.startsWith('chunks/'));
+        assert.ok(result.rows.some(row => row.path === '/' + chunk.url), module);
+      }
+      assert.ok(!result.rows.some(row => row.category === 'audio' && row.phase === 'handover'), 'no new WAV on handover');
+    }
+    return {groups, bytes: groups['turn-audio'].audio.wire, rawBytes: result.bytes,
+      turnLabel: result.turnLabel, restoredLabel: result.restoredLabel, firstLabel: result.firstLabel,
+      handoverMs: result.handoverMs, setupMs: result.setupMs, timeline: waterfall(result.rows)};
+  });
 }
 
 try {
-  const single = await verify('single');
-  const split = await verify('split');
+  const single = await verifyRehearsal('single');
+  const split = await verifyRehearsal('split');
   assert.deepEqual(single.original, split.original);
   assert.ok(split.groups.entry.script.wire < single.groups.entry.script.wire * .62);
-  const full = {standard, chromium: browser.version(), single, split};
+  const handedSingle = await verifyHandover('single');
+  const handedSplit = await verifyHandover('split');
+  assert.equal(handedSingle.turnLabel, handedSplit.turnLabel);
+  assert.equal(handedSingle.restoredLabel, handedSplit.restoredLabel);
+  assert.equal(handedSingle.firstLabel, handedSplit.firstLabel);
+  assert.equal(handedSingle.restoredLabel, handedSingle.firstLabel);
+  const full = {standard, chromium: browser.version(), single, split,
+    handover: {single: handedSingle, split: handedSplit}};
   if (process.env.SOUND_REPORT) {
     const location = resolve(process.env.SOUND_REPORT);
     await mkdir(location, {recursive: true});
     await writeFile(resolve(location, 'trace.json'), JSON.stringify(full, null, 2) + '\n');
   }
   const summary = ({timeline, ...brief}) => ({...brief, requests: timeline.length});
-  console.log(JSON.stringify({...full, single: summary(single), split: summary(split)}, null, 2));
+  console.log(JSON.stringify({...full, single: summary(single), split: summary(split),
+    handover: {single: summary(handedSingle), split: summary(handedSplit)}}, null, 2));
 } finally {
   await browser.close();
 }

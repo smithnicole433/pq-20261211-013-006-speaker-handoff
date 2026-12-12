@@ -56,6 +56,7 @@ function sendAudio(request, response, id, generation) {
 
 function readApi(request, response, path, desk) {
   if (path === '/api/scenes') return json(response, 200, desk.list());
+  if (path === '/api/device') return json(response, 200, desk.device());
   const work = path.match(/^\/api\/desk\/([a-z]+)(\/past)?$/u);
   if (work) return json(response, 200, work[2] ? desk.history(work[1]) : desk.desk(work[1]));
   const shown = path.match(/^\/api\/exhibitions\/([a-z]+-\d+)(\.txt)?$/u);
@@ -102,7 +103,7 @@ export function webDesk(desk, directory) {
     try {
       const path = new URL(request.url, 'http://localhost').pathname;
       if (request.method === 'POST') {
-        const action = path.match(/^\/api\/desk\/([a-z]+)\/(save|hear|issue)$/u);
+        const action = path.match(/^\/api\/desk\/([a-z]+)\/(save|hear|issue|take|handover|recover)$/u);
         check(action, 'missing', '没有这个办理入口', 404);
         const result = desk.perform(action[1], action[2], request.headers['x-operation'], await object(request));
         return json(response, result.reused ? 200 : 201, result);
@@ -111,7 +112,11 @@ export function webDesk(desk, directory) {
       if (path.startsWith('/api/')) return readApi(request, response, path, desk);
       await asset(response, path, directory);
     } catch (error) {
-      if (error instanceof Invalid) return json(response, error.status, {code: error.code, message: error.message});
+      if (error instanceof Invalid) {
+        const body = {code: error.code, message: error.message};
+        if (error.details) body.device = error.details;
+        return json(response, error.status, body);
+      }
       console.error(error);
       return json(response, 500, {code: 'server', message: '试播台暂时无法办理'});
     }

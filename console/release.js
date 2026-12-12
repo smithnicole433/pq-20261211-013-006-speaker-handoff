@@ -31,7 +31,10 @@ export async function gallery(host, detail, events) {
       if (signal.aborted) return;
       const area = block({class: 'card'});
       slip(record, stage, area);
-      transport(area, record.plan, detail.sources, {signal});
+      // Archive playback uses the same speaker and therefore the same device gate; it
+      // never confirms a listen for the working version.
+      transport(area, record.plan, detail.sources, {signal, device: events.device,
+        operator: events.operator});
     } catch (error) {
       if (!signal.aborted) stage.textContent = error.message;
     }

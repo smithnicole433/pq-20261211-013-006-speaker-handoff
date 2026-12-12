@@ -1,8 +1,9 @@
 export class Invalid extends Error {
-  constructor(code, message, status = 422) {
+  constructor(code, message, status = 422, details = null) {
     super(message);
     this.code = code;
     this.status = status;
+    this.details = details;
   }
 }
 

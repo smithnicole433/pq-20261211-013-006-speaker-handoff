@@ -1,6 +1,26 @@
 import {check, checkedPeak, whole, plain} from './contract.js';
+import {epoch, frame, position, token} from './lease.js';
 
 const tolerance = .004;
+const maxFrames = 12 * 16000;
+
+export function take(input, scene) {
+  check(input.holder === scene, 'wrong_device', '交班编号与本展项不一致', 409);
+  return {owner: token(input.owner, '本方编号'), epoch: epoch(input.epoch)};
+}
+
+export function handover(input, scenes) {
+  const to = input.to;
+  check(typeof to === 'string' && Object.hasOwn(scenes, to), 'missing_scene', '查不到接手展项', 404);
+  return {to};
+}
+
+export function recovery(plan, input) {
+  const reach = Math.max(plan.frames, 1);
+  const where = position(input.position, reach);
+  const at = frame(input.frame ?? where?.frame ?? 0, reach);
+  return {frame: where ? where.frame : at, position: where, at};
+}
 
 export function audition(plan, input, at) {
   check(input.fingerprint === plan.fingerprint, 'old_mix', '试听过的音量设置已经变化', 409);
@@ -26,6 +46,14 @@ export function release(scene, work, input, sequence, at) {
 
 export function outline(record) {
   if (!record) return null;
-  const {key, scene, revision, name, at, plan} = record;
-  return {key, scene, revision, name, at, peaks: plan.signal.peaks, seconds: plan.frames / plan.sampleRate};
+  const {key, scene, revision, name, at, plan, rehearsal} = record;
+  return {key, scene, revision, name, at, peaks: plan.signal.peaks, seconds: plan.frames / plan.sampleRate,
+    heardAt: rehearsal?.at ?? null};
+}
+
+export function signed(record) {
+  if (!record?.rehearsal) return null;
+  const {key, name, rehearsal, plan} = record;
+  return {key, name, at: rehearsal.at, peaks: rehearsal.peaks, frames: rehearsal.frames,
+    fingerprint: plan.fingerprint};
 }

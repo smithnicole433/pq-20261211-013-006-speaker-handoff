@@ -22,8 +22,9 @@ async function digest(bytes) {
 }
 
 async function load(track, rate, signal) {
-  const response = await request(soundUrl(track), {signal});
+  const response = await request(soundUrl(track), signal ? {signal} : {});
   const bytes = await response.arrayBuffer();
+  if (signal?.aborted) throw Object.assign(new Error('试听已取消'), {name: 'AbortError'});
   const given = await digest(bytes);
   if (given !== track.digest) throw new Error('收到的声纹与工作版不一致');
   const view = checkWave(bytes, track, rate);
@@ -91,7 +92,13 @@ export function player(plan, hooks) {
     cancelAnimationFrame(job);
     if (current) {
       if (keepPosition) cursor = current.position();
-      for (const source of current.sounding) source.stop();
+      for (const source of current.sounding) {
+        try {
+          source.stop();
+        } catch {
+          /* already stopped at the end of its tail */
+        }
+      }
       current.disconnect();
       current = null;
     }
@@ -158,6 +165,13 @@ export function player(plan, hooks) {
     else hooks.state('已定位', false);
   }
 
+  function stop() {
+    cancel(true);
+    heard = null;
+    hooks.time(cursor);
+    hooks.state('设备已交班', false);
+  }
+
   function close() {
     lifetime.abort();
     cancel(false);
@@ -165,5 +179,5 @@ export function player(plan, hooks) {
   }
 
   hooks.signal.addEventListener('abort', close, {once: true});
-  return {play, pause, seek, close, heard: () => heard};
+  return {play, pause, seek, stop, close, heard: () => heard, position: () => cursor};
 }

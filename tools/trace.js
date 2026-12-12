@@ -15,47 +15,54 @@ export function kind(path) {
 }
 
 export async function trace(context, page, origin) {
-  const cdp = await context.newCDPSession(page);
   const all = [];
   const active = new Map();
+  const sessions = new Set();
   let phase = 'entry';
-  await cdp.send('Network.enable');
-  await cdp.send('Performance.enable');
-  await cdp.send('Network.setCacheDisabled', {cacheDisabled: true});
-  await cdp.send('Network.emulateNetworkConditions', {
-    offline: false, latency: standard.latency,
-    downloadThroughput: standard.downloadThroughput, uploadThroughput: standard.uploadThroughput,
-  });
-  await cdp.send('Emulation.setCPUThrottlingRate', {rate: standard.cpu});
-  cdp.on('Network.requestWillBeSent', info => {
-    const url = new URL(info.request.url);
-    if (url.origin !== origin || url.pathname === '/favicon.ico') return;
-    active.set(info.requestId, {phase, path: url.pathname, method: info.request.method,
-      category: kind(url.pathname), started: info.timestamp});
-  });
-  cdp.on('Network.responseReceived', ({requestId, response, timestamp}) => {
-    const row = active.get(requestId);
-    if (row) {
-      row.status = response.status;
-      row.firstByteMs = Math.round(1000 * (timestamp - row.started));
-    }
-  });
-  cdp.on('Network.loadingFinished', ({requestId, timestamp, encodedDataLength}) => {
-    const row = active.get(requestId);
-    if (row) {
-      all.push({...row, wire: encodedDataLength, durationMs: Math.round(1000 * (timestamp - row.started))});
-      active.delete(requestId);
-    }
-  });
-  cdp.on('Network.loadingFailed', ({requestId, timestamp, errorText}) => {
-    const row = active.get(requestId);
-    if (row) {
-      all.push({...row, wire: 0, error: errorText, durationMs: Math.round(1000 * (timestamp - row.started))});
-      active.delete(requestId);
-    }
-  });
+  let displayPage = page;
 
-  await page.addInitScript(() => {
+  async function watch(target) {
+    if (sessions.has(target)) return;
+    sessions.add(target);
+    const cdp = await context.newCDPSession(target);
+    await cdp.send('Network.enable');
+    await cdp.send('Performance.enable');
+    await cdp.send('Network.setCacheDisabled', {cacheDisabled: true});
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false, latency: standard.latency,
+      downloadThroughput: standard.downloadThroughput, uploadThroughput: standard.uploadThroughput,
+    });
+    await cdp.send('Emulation.setCPUThrottlingRate', {rate: standard.cpu});
+    cdp.on('Network.requestWillBeSent', info => {
+      const url = new URL(info.request.url);
+      if (url.origin !== origin || url.pathname === '/favicon.ico') return;
+      active.set(info.requestId, {phase, path: url.pathname, method: info.request.method,
+        category: kind(url.pathname), started: info.timestamp});
+    });
+    cdp.on('Network.responseReceived', ({requestId, response, timestamp}) => {
+      const row = active.get(requestId);
+      if (row) {
+        row.status = response.status;
+        row.firstByteMs = Math.round(1000 * (timestamp - row.started));
+      }
+    });
+    cdp.on('Network.loadingFinished', ({requestId, timestamp, encodedDataLength}) => {
+      const row = active.get(requestId);
+      if (row) {
+        all.push({...row, wire: encodedDataLength, durationMs: Math.round(1000 * (timestamp - row.started))});
+        active.delete(requestId);
+      }
+    });
+    cdp.on('Network.loadingFailed', ({requestId, timestamp, errorText}) => {
+      const row = active.get(requestId);
+      if (row) {
+        all.push({...row, wire: 0, error: errorText, durationMs: Math.round(1000 * (timestamp - row.started))});
+        active.delete(requestId);
+      }
+    });
+  }
+
+  const initScript = () => {
     window.soundMetrics = {paint: {}, layout: []};
     for (const type of ['layout-shift', 'paint']) {
       if (!PerformanceObserver.supportedEntryTypes.includes(type)) continue;
@@ -66,15 +73,29 @@ export async function trace(context, page, origin) {
         }
       }).observe({type, buffered: true});
     }
+  };
+  context.on('page', target => {
+    target.addInitScript(initScript).catch(() => {});
+    watch(target).catch(() => {});
   });
+  await watch(page);
+
+  await page.addInitScript(initScript);
   return {
     boundary(name) { phase = name; },
+    async attach(target) {
+      active.clear();
+      displayPage = target;
+      await target.addInitScript(initScript).catch(() => {});
+      await watch(target);
+    },
     rows() { return all.slice(); },
     async metrics() {
+      const cdp = await context.newCDPSession(displayPage);
       const {metrics} = await cdp.send('Performance.getMetrics');
       const values = Object.fromEntries(metrics.filter(item => ['ScriptDuration', 'TaskDuration',
         'JSHeapUsedSize'].includes(item.name)).map(item => [item.name, item.value]));
-      const display = await page.evaluate(() => ({
+      const display = await displayPage.evaluate(() => ({
         ...window.soundMetrics, viewport: document.documentElement.clientWidth,
         content: document.documentElement.scrollWidth,
       }));

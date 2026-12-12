@@ -1,16 +1,17 @@
 export class RemoteError extends Error {
-  constructor(message, code, status) {
+  constructor(message, code, status, details = null) {
     super(message);
     this.code = code;
     this.status = status;
+    this.details = details;
   }
 }
 
 export async function request(path, options = {}) {
   const reply = await fetch('/api/' + path, options);
   if (!reply.ok) {
-    const result = await reply.json();
-    throw new RemoteError(result.message, result.code, reply.status);
+    const result = await reply.json().catch(() => ({message: '试播台暂时无法办理'}));
+    throw new RemoteError(result.message, result.code, reply.status, result.device ?? null);
   }
   return reply;
 }
